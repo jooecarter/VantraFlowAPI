@@ -16,7 +16,7 @@ public sealed class ProjectsApi(IHttpClientFactory http, IConfiguration config) 
 {
     public override string App => "projects";
     public override string AppName => "Vantra Projects";
-    protected override string DefaultApiUrl => "https://vantra-projects-api-hhb0a5h7dqamaece.ukwest-01.azurewebsites.net";
+    protected override string DefaultApiUrl => "https://api.vantraprojects.com";
     protected override string DefaultAppUrl => "https://projects.vantrasoftware.com";
     public const string Events = "project.created, task.created, task.completed, client.created";
     private const string P = "/api/integrations/flow/v1";
