@@ -509,7 +509,8 @@ public sealed class SqlDevKeyStore(
 /// <c>key_inactive</c>); the plan (402 <c>plan_api</c>); the action's scope (403 <c>missing_scope</c>). After the action,
 /// an unexpected failure is 500 <c>server_error</c> (never its text). Keys are never logged.
 /// </summary>
-public sealed class DevKeyFilter(IDevKeyStore store, DevRateLimiter limiter, ILogger<DevKeyFilter> log, TimeProvider? clock = null) : IAsyncActionFilter
+public sealed class DevKeyFilter(IDevKeyStore store, DevRateLimiter limiter, ILogger<DevKeyFilter> log, TimeProvider? clock = null,
+    Services.Team.IActivityLog? activity = null) : IAsyncActionFilter
 {
     public const string CallerKey = "flow.api.caller";
     private readonly TimeProvider time = clock ?? TimeProvider.System;
@@ -541,6 +542,53 @@ public sealed class DevKeyFilter(IDevKeyStore store, DevRateLimiter limiter, ILo
             executed.Result = DevResults.Error(500, DevCodes.ServerError, "Something went wrong on our side. Try again.");
             executed.ExceptionHandled = true;
         }
+        else if (activity is not null && http.Items[CallerKey] is DevCaller caller && Logged(context, executed.Result, caller) is { } entry)
+            await activity.WriteAsync(Services.Team.ActivityLog.From(entry, http));
+    }
+
+    /// <summary>
+    /// The activity line for a change the API made (a write that succeeded), or null. Only the method, path and status
+    /// go in it, and the flow or run it was about: never the body or the key.
+    /// </summary>
+    public static Services.Team.ActivityEntry? Logged(ActionContext context, IActionResult? result, DevCaller caller)
+    {
+        var method = context.HttpContext.Request.Method;
+        if (HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method)) return null;
+        // An Idempotency-Key's repeat answers with the first answer: nothing was done again.
+        if (result is ContentResult) return null;
+        var status = (result as Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult)?.StatusCode ?? context.HttpContext.Response.StatusCode;
+        if (status is < 200 or > 299) return null;
+        var action = (context.ActionDescriptor as Microsoft.AspNetCore.Mvc.Controllers.ControllerActionDescriptor)?.ActionName;
+        var kind = action switch
+        {
+            nameof(ApiV1Controller.Enable) => Services.Team.ActivityKinds.ApiFlowEnabled,
+            nameof(ApiV1Controller.Disable) => Services.Team.ActivityKinds.ApiFlowDisabled,
+            nameof(ApiV1Controller.RunNow) => Services.Team.ActivityKinds.ApiRunStarted,
+            nameof(ApiV1Controller.Replay) => Services.Team.ActivityKinds.ApiRunReplayed,
+            nameof(ApiV1Controller.CreateWebhook) => Services.Team.ActivityKinds.ApiWebhookAdded,
+            nameof(ApiV1Controller.UpdateWebhook) => Services.Team.ActivityKinds.ApiWebhookChanged,
+            nameof(ApiV1Controller.DeleteWebhook) => Services.Team.ActivityKinds.ApiWebhookRemoved,
+            nameof(ApiV1Controller.TestWebhook) => Services.Team.ActivityKinds.ApiWebhookTested,
+            _ => Services.Team.ActivityKinds.ApiOther,
+        };
+        var body = (result as ObjectResult)?.Value as JsonObject;
+        string? Text(string key) => body?[key] is JsonValue v && v.TryGetValue<string>(out var t) ? t : null;
+        string? flowId = null, flowName = null, runId = null;
+        if (kind is Services.Team.ActivityKinds.ApiFlowEnabled or Services.Team.ActivityKinds.ApiFlowDisabled)
+        {
+            flowId = Text("id");
+            flowName = Text("name");
+        }
+        else if (kind is Services.Team.ActivityKinds.ApiRunStarted or Services.Team.ActivityKinds.ApiRunReplayed)
+        {
+            runId = Text("id");
+            flowId = Text("flowId");
+            flowName = Text("flowName");
+        }
+        var path = context.HttpContext.Request.Path.Value ?? "";
+        var detail = $"{method} {path} → {status.ToString(CultureInfo.InvariantCulture)}";
+        return new Services.Team.ActivityEntry(caller.WorkspaceId, caller.Key.Id, caller.Key.Name, kind, flowId, flowName, Detail: detail)
+            { ActorType = Services.Team.ActivityActors.ApiKey, RunId = runId };
     }
 
     /// <summary>The refusal to answer with, or null (and the caller set) when the request may go ahead.</summary>

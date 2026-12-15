@@ -167,7 +167,11 @@ public sealed class FlowWorker(IServiceScopeFactory scopes, FlowSignal signal, I
                         Status = state.Status, Error = state.Error, StepCount = state.StepCount, FinishedAt = savedAt,
                         DurationMs = EngineRepository.DurationOf(run.StartedAt, savedAt),
                     });
-                if (state.Status == RunStatuses.Failed && !state.Test) await AutoPauseAsync(sp, state, ct);
+                if (state.Status == RunStatuses.Failed && !state.Test)
+                {
+                    await RunFailedLineAsync(sp, run, state);
+                    await AutoPauseAsync(sp, state, run.FlowName, ct);
+                }
                 if (!state.Test && state.Status is RunStatuses.Succeeded or RunStatuses.Failed) await NotifyAsync(sp, state, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { break; }
@@ -243,6 +247,9 @@ public sealed class FlowWorker(IServiceScopeFactory scopes, FlowSignal signal, I
             catch (Exception ex) { log.LogInformation(ex, "Run files prune failed"); }
             try { var n = sp.GetRequiredService<NotificationsRepository>(); if (await n.ReadyAsync()) await n.PruneAsync(now - Notifications.NotificationRules.Keep); }
             catch (Exception ex) { log.LogInformation(ex, "Notifications prune failed"); }
+            // The activity log keeps a year (db/017 indexes it by date).
+            try { var t = sp.GetRequiredService<ITeamStore>(); if (await t.ActorsReadyAsync()) await t.PruneActivityAsync(now - Team.ActivityRules.Keep); }
+            catch (Exception ex) { log.LogInformation(ex, "Activity log prune failed"); }
         }
         if (events.Count > 0 || runs.Count > 0) sp.GetRequiredService<FlowSignal>().Poke();
         return events.Count > 0 || runs.Count > 0;
@@ -262,13 +269,34 @@ public sealed class FlowWorker(IServiceScopeFactory scopes, FlowSignal signal, I
         catch (Exception ex) { log.LogWarning(ex, "Webhook deliveries failed"); }
     }
 
+    /// <summary>
+    /// A failed run's line in the activity log (db/017), by the engine: the flow, the run and the step it stopped at,
+    /// never the error's text (it can hold the data the run was handling). Runs that succeed are on the Runs page only.
+    /// </summary>
+    public static Team.ActivityEntry FailedLine(RunRow run, RunState state)
+    {
+        var step = state.Position is { } at ? state.Definition.AllSteps().FirstOrDefault(x => x.Id == at) : null;
+        return new Team.ActivityEntry(state.WorkspaceId, Team.ActivityActors.EngineId, Team.ActivityActors.EngineName, Team.ActivityKinds.RunFailed,
+            state.FlowId, run.FlowName, run.FlowVersion, step is null ? null : $"Stopped at “{RunExecutor.NameOf(step)}”")
+            { ActorType = Team.ActivityActors.Automation, RunId = state.Id };
+    }
+
+    private static async Task RunFailedLineAsync(IServiceProvider sp, RunRow run, RunState state)
+    {
+        if (sp.GetService<Team.IActivityLog>() is { } activity) await activity.WriteAsync(FailedLine(run, state));
+    }
+
     /// <summary>After a failed run: auto-pause its flow when it's set to (db/010). Never fails the tick.</summary>
-    private async Task AutoPauseAsync(IServiceProvider sp, RunState state, CancellationToken ct)
+    private async Task AutoPauseAsync(IServiceProvider sp, RunState state, string flowName, CancellationToken ct)
     {
         try
         {
-            if (await sp.GetRequiredService<FlowSchema>().ReliabilityReadyAsync())
-                await sp.GetRequiredService<Reliability>().AfterFailureAsync(state.WorkspaceId, state.FlowId, state.Error, DateTime.UtcNow);
+            if (await sp.GetRequiredService<FlowSchema>().ReliabilityReadyAsync()
+                && await sp.GetRequiredService<Reliability>().AfterFailureAsync(state.WorkspaceId, state.FlowId, state.Error, DateTime.UtcNow)
+                && sp.GetService<Team.IActivityLog>() is { } activity)
+                await activity.WriteAsync(new Team.ActivityEntry(state.WorkspaceId, Team.ActivityActors.EngineId, Team.ActivityActors.EngineName,
+                    Team.ActivityKinds.FlowPaused, state.FlowId, flowName, Detail: "Switched off after failing too many times in a row")
+                    { ActorType = Team.ActivityActors.System, RunId = state.Id });
         }
         catch (Exception ex) when (!ct.IsCancellationRequested) { log.LogWarning(ex, "Auto-pause check for flow {Flow} failed", state.FlowId); }
     }

@@ -30,6 +30,8 @@ public sealed class WorkspacesController(
     /// A shared workspace (stage 2): leaving and handing over are the shared record's, under the shared rules. Null when
     /// this workspace's members aren't shared, so Flow's own rules apply as before.
     /// </summary>
+    private static bool Succeeded(IActionResult r) => r is Microsoft.AspNetCore.Mvc.Infrastructure.IStatusCodeActionResult { StatusCode: >= 200 and < 300 };
+
     private async Task<IActionResult?> SharedAsync(Guid workspaceId, Func<SharedState, SharedActor, Task<SharedResult>> act)
     {
         if (sharedMembers is null || team is null) return null;
@@ -265,10 +267,18 @@ public sealed class WorkspacesController(
     {
         var (_, refusal) = await MemberAsync(workspaceId);
         if (refusal is not null) return refusal;
-        if (await SharedAsync(workspaceId, (st, actor) => team!.LeaveAsync(st, actor)) is { } sharedAnswer) return sharedAnswer;
+        if (await SharedAsync(workspaceId, (st, actor) => team!.LeaveAsync(st, actor)) is { } sharedAnswer)
+        {
+            if (Succeeded(sharedAnswer)) await LogAsync(workspaceId, Services.Team.ActivityKinds.MemberLeft);
+            return sharedAnswer;
+        }
         var plan = await Workspaces.ApplyAsync(workspaceId, s => WorkspaceRules.Leave(s, Sub));
         if (plan is null) return NotFound(new { error = "That workspace isn't one of yours.", code = "no_workspace" });
-        if (plan.Ok) return NoContent();
+        if (plan.Ok)
+        {
+            await LogAsync(workspaceId, Services.Team.ActivityKinds.MemberLeft);
+            return NoContent();
+        }
         return plan.Error == WorkspaceCodes.LastOwner
             ? Refuse(WorkspaceCodes.LastOwner, "You're the only owner. Make someone else an owner first, or delete the workspace.")
             : Refuse(plan.Error!);
@@ -282,10 +292,20 @@ public sealed class WorkspacesController(
         if (refusal is not null) return refusal;
         if (!WorkspaceRules.CanTransfer(role)) return Refuse(WorkspaceCodes.OwnerOnly, "Only an owner can hand the workspace over.");
         if (string.IsNullOrWhiteSpace(body?.VantraId)) return BadRequest(new { error = "Choose who to hand it to." });
-        if (await SharedAsync(workspaceId, (st, actor) => team!.TransferAsync(st, actor, body.VantraId)) is { } sharedAnswer) return sharedAnswer;
+        var to = (await Workspaces.MembersAsync(workspaceId)).FirstOrDefault(m => m.VantraId == body.VantraId);
+        var handedTo = $"To {to?.Name ?? to?.Email ?? "a member"}";
+        if (await SharedAsync(workspaceId, (st, actor) => team!.TransferAsync(st, actor, body.VantraId)) is { } sharedAnswer)
+        {
+            if (Succeeded(sharedAnswer)) await LogAsync(workspaceId, Services.Team.ActivityKinds.WorkspaceTransferred, detail: handedTo);
+            return sharedAnswer;
+        }
         var plan = await Workspaces.ApplyAsync(workspaceId, s => WorkspaceRules.Transfer(s, Sub, body.VantraId));
         if (plan is null) return NotFound(new { error = "That workspace isn't one of yours.", code = "no_workspace" });
-        if (plan.Ok) return NoContent();
+        if (plan.Ok)
+        {
+            await LogAsync(workspaceId, Services.Team.ActivityKinds.WorkspaceTransferred, detail: handedTo);
+            return NoContent();
+        }
         return plan.Error == WorkspaceCodes.Self ? Refuse(WorkspaceCodes.Self, "You already own it.") : Refuse(plan.Error!);
     }
 

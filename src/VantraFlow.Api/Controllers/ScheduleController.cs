@@ -60,6 +60,7 @@ public sealed class ScheduleController(
         var run = EventProcessor.NewRun(f, def, ws, ApiV1Controller.Trigger(def, null, now, ws.TimeZone), now, null, null, test: false);
         await engine.InsertRunAsync(run);
         signal.Poke();
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.RunStarted, f.Id, f.Name, f.Version, "Run now", runId: run.Id);
         return Ok(new { runId = run.Id });
     }
 

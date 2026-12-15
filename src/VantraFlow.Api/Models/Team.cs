@@ -20,12 +20,21 @@ public sealed record FlowTagRow(string FlowId, string TagId);
 
 public sealed record CommentRow(string Id, Guid WorkspaceId, string FlowId, string AuthorId, string? AuthorName, string Body, DateTime CreatedAt, DateTime? EditedAt);
 
-/// <summary>One line of the activity log.</summary>
+/// <summary>
+/// One line of the activity log. <c>ActorType</c> (db/017; <c>user</c> before): user, apikey, automation or system.
+/// <c>RunId</c>, <c>Ip</c> and <c>UserAgent</c> are null before db/017.
+/// </summary>
 public sealed record ActivityRow(
-    long Id, Guid WorkspaceId, DateTime At, string ActorId, string? ActorName, string Kind, string? FlowId, string? FlowName, int? Version, string? Detail);
+    long Id, Guid WorkspaceId, DateTime At, string ActorId, string? ActorName, string Kind, string? FlowId, string? FlowName, int? Version, string? Detail,
+    string ActorType = "user", string? RunId = null, string? Ip = null, string? UserAgent = null);
 
-/// <summary>Which lines to read: newest first, before <c>Before</c> (an id), at most <c>Limit</c>.</summary>
-public sealed record ActivityQuery(string? ActorId = null, string? FlowId = null, string? KindPrefix = null, long? Before = null, int Limit = 50);
+/// <summary>
+/// Which lines to read: newest first, before <c>Before</c> (an id), at most <c>Limit</c>. <c>From</c>/<c>To</c>: a UTC
+/// range (to exclusive); <c>Search</c>: in who, the flow's name and the detail. <c>ActorType</c>, <c>From</c>, <c>To</c>
+/// and <c>Search</c> need db/017 for the type (before, only <c>user</c> lines exist).
+/// </summary>
+public sealed record ActivityQuery(string? ActorId = null, string? FlowId = null, string? KindPrefix = null, long? Before = null, int Limit = 50,
+    string? ActorType = null, DateTime? From = null, DateTime? To = null, string? Search = null);
 
 /// <summary>An app the workspace has connected (Orbit and Projects, and the outside apps), by name only.</summary>
 public sealed record ConnectedAppRow(string App, string Name);
@@ -49,7 +58,9 @@ public sealed record TeamCanDto(bool Edit, bool ManageFolders, bool ManageTags, 
 public sealed record CommentDto(string Id, string FlowId, string AuthorId, string? AuthorName, string Body, IReadOnlyList<string> Mentions, string CreatedAt,
     string? EditedAt, bool CanEdit, bool CanDelete);
 
-public sealed record ActivityDto(string Id, string At, string ActorId, string? ActorName, string Kind, string? FlowId, string? FlowName, int? Version, string? Detail);
+/// <summary>A line as the log shows it. <c>Ip</c> and <c>UserAgent</c>: only on the workspace log (owners and admins).</summary>
+public sealed record ActivityDto(string Id, string At, string ActorId, string? ActorName, string Kind, string? FlowId, string? FlowName, int? Version, string? Detail,
+    string ActorType = "user", string? RunId = null, string? Ip = null, string? UserAgent = null);
 public sealed record ActivityPageDto(IReadOnlyList<ActivityDto> Items, string? Next);
 
 // ── Bodies ──
