@@ -46,8 +46,12 @@ public interface ITeamStore
     /// </summary>
     Task<bool> ClaimMentionAsync(Guid workspaceId, string flowId, string vantraId, DateTime now);
 
+    /// <summary>Has db/017 run (who or what did it, the run, IP and device)? Before, lines are written without them.</summary>
+    Task<bool> ActorsReadyAsync();
     Task InsertActivityAsync(ActivityRow row);
     Task<IReadOnlyList<ActivityRow>> ActivityAsync(Guid workspaceId, ActivityQuery query);
+    /// <summary>Deletes lines older than <paramref name="before"/>, a chunk at a time; how many went.</summary>
+    Task<int> PruneActivityAsync(DateTime before);
 
     /// <summary>The workspace's secrets by name (db/007; none before).</summary>
     Task<IReadOnlyList<SecretNameRow>> SecretNamesAsync(Guid workspaceId);
@@ -74,6 +78,24 @@ SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Activity_Fl
         ready = await conn.ExecuteScalarAsync<bool>(ProbeSql);
         checkedAt = DateTime.UtcNow;
         return ready;
+    }
+
+    /// <summary>db/017: the index it makes last.</summary>
+    public const string ActorsProbeSql = @"
+SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_Activity_At' AND object_id = OBJECT_ID(N'flow.Activity'))
+            THEN CAST(1 AS BIT) ELSE CAST(0 AS BIT) END;";
+
+    private static volatile bool actorsReady;
+    private static DateTime actorsCheckedAt = DateTime.MinValue;
+
+    public async Task<bool> ActorsReadyAsync()
+    {
+        if (actorsReady) return true;
+        if (DateTime.UtcNow - actorsCheckedAt < FlowSchema.NegativeTtl) return false;
+        using var conn = factory.Flow();
+        actorsReady = await conn.ExecuteScalarAsync<bool>(ActorsProbeSql);
+        actorsCheckedAt = DateTime.UtcNow;
+        return actorsReady;
     }
 
     private static bool IsDuplicate(Microsoft.Data.SqlClient.SqlException e) => e.Number is 2601 or 2627;
@@ -299,28 +321,84 @@ SELECT @claimed;", new { WorkspaceId = workspaceId, FlowId = flowId, VantraId = 
 
     // ── The activity log ──
 
+    public const string InsertActivitySql = @"
+INSERT INTO flow.Activity (WorkspaceId, At, ActorId, ActorName, Kind, FlowId, FlowName, Version, Detail, ActorType, RunId, Ip, UserAgent)
+VALUES (@WorkspaceId, @At, @ActorId, @ActorName, @Kind, @FlowId, @FlowName, @Version, @Detail, @ActorType, @RunId, @Ip, @UserAgent);";
+
+    /// <summary>Before db/017: the columns db/011 made.</summary>
+    public const string InsertActivityOldSql = @"
+INSERT INTO flow.Activity (WorkspaceId, At, ActorId, ActorName, Kind, FlowId, FlowName, Version, Detail)
+VALUES (@WorkspaceId, @At, @ActorId, @ActorName, @Kind, @FlowId, @FlowName, @Version, @Detail);";
+
     public async Task InsertActivityAsync(ActivityRow a)
     {
+        var full = await ActorsReadyAsync();
+        // Before db/017 only people's changes have somewhere to go: the other kinds of line wait for it.
+        if (!full && a.ActorType != Services.Team.ActivityActors.User) return;
         using var conn = factory.Flow();
-        await conn.ExecuteAsync(@"
-INSERT INTO flow.Activity (WorkspaceId, At, ActorId, ActorName, Kind, FlowId, FlowName, Version, Detail)
-VALUES (@WorkspaceId, @At, @ActorId, @ActorName, @Kind, @FlowId, @FlowName, @Version, @Detail);",
-            new { a.WorkspaceId, a.At, a.ActorId, a.ActorName, a.Kind, a.FlowId, a.FlowName, a.Version, a.Detail });
+        await conn.ExecuteAsync(full ? InsertActivitySql : InsertActivityOldSql,
+            new { a.WorkspaceId, a.At, a.ActorId, a.ActorName, a.Kind, a.FlowId, a.FlowName, a.Version, a.Detail, a.ActorType, a.RunId, a.Ip, a.UserAgent });
     }
 
-    public async Task<IReadOnlyList<ActivityRow>> ActivityAsync(Guid workspaceId, ActivityQuery q)
-    {
-        using var conn = factory.Flow();
-        return (await conn.QueryAsync<ActivityRow>(@"
-SELECT TOP (@Limit) Id, WorkspaceId, At, ActorId, ActorName, Kind, FlowId, FlowName, Version, Detail
+    public const string ActivitySql = @"
+SELECT TOP (@Limit) Id, WorkspaceId, At, ActorId, ActorName, Kind, FlowId, FlowName, Version, Detail, ActorType, RunId, Ip, UserAgent
 FROM flow.Activity
 WHERE WorkspaceId = @WorkspaceId
   AND (@ActorId IS NULL OR ActorId = @ActorId)
   AND (@FlowId IS NULL OR FlowId = @FlowId)
   AND (@Kind IS NULL OR Kind LIKE @Kind + N'%')
+  AND (@ActorType IS NULL OR ActorType = @ActorType)
+  AND (@From IS NULL OR At >= @From)
+  AND (@To IS NULL OR At < @To)
+  AND (@Search IS NULL OR ActorName LIKE @Search OR FlowName LIKE @Search OR Detail LIKE @Search)
   AND (@Before IS NULL OR Id < @Before)
-ORDER BY Id DESC;",
-            new { WorkspaceId = workspaceId, q.ActorId, q.FlowId, Kind = q.KindPrefix, q.Before, Limit = Math.Clamp(q.Limit, 1, 101) })).ToList();
+ORDER BY Id DESC;";
+
+    /// <summary>Before db/017: every line is a person's.</summary>
+    public const string ActivityOldSql = @"
+SELECT TOP (@Limit) Id, WorkspaceId, At, ActorId, ActorName, Kind, FlowId, FlowName, Version, Detail,
+       CAST(N'user' AS NVARCHAR(16)) AS ActorType, CAST(NULL AS NVARCHAR(40)) AS RunId,
+       CAST(NULL AS NVARCHAR(64)) AS Ip, CAST(NULL AS NVARCHAR(200)) AS UserAgent
+FROM flow.Activity
+WHERE WorkspaceId = @WorkspaceId
+  AND (@ActorId IS NULL OR ActorId = @ActorId)
+  AND (@FlowId IS NULL OR FlowId = @FlowId)
+  AND (@Kind IS NULL OR Kind LIKE @Kind + N'%')
+  AND (@ActorType IS NULL OR @ActorType = N'user')
+  AND (@From IS NULL OR At >= @From)
+  AND (@To IS NULL OR At < @To)
+  AND (@Search IS NULL OR ActorName LIKE @Search OR FlowName LIKE @Search OR Detail LIKE @Search)
+  AND (@Before IS NULL OR Id < @Before)
+ORDER BY Id DESC;";
+
+    public async Task<IReadOnlyList<ActivityRow>> ActivityAsync(Guid workspaceId, ActivityQuery q)
+    {
+        var full = await ActorsReadyAsync();
+        using var conn = factory.Flow();
+        return (await conn.QueryAsync<ActivityRow>(full ? ActivitySql : ActivityOldSql,
+            new
+            {
+                WorkspaceId = workspaceId, q.ActorId, q.FlowId, Kind = q.KindPrefix, q.ActorType, q.From, q.To,
+                Search = q.Search is { Length: > 0 } s ? "%" + Like(s) + "%" : null, q.Before, Limit = Math.Clamp(q.Limit, 1, 101),
+            })).ToList();
+    }
+
+    /// <summary>A search's text with LIKE's wildcards taken literally.</summary>
+    public static string Like(string s) => s.Replace("[", "[[]").Replace("%", "[%]").Replace("_", "[_]");
+
+    public const string PruneActivitySql = "DELETE TOP (5000) FROM flow.Activity WHERE At < @Before;";
+
+    public async Task<int> PruneActivityAsync(DateTime before)
+    {
+        using var conn = factory.Flow();
+        var total = 0;
+        for (var i = 0; i < 20; i++)
+        {
+            var n = await conn.ExecuteAsync(PruneActivitySql, new { Before = before }, commandTimeout: 60);
+            total += n;
+            if (n < 5000) break;
+        }
+        return total;
     }
 
     // ── What an import or a copy needs ──

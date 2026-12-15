@@ -92,6 +92,7 @@ public sealed class DeveloperController(
             return Conflict(new { error = $"A workspace can have {DevConstants.MaxActiveKeys} active keys. Revoke one first.", code = "key_limit" });
         // The key id only: never the key.
         log.LogInformation("Workspace {Workspace} made API key {KeyId}", workspaceId, row.Id);
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.KeyCreated, detail: $"{name} ({string.Join(", ", DevScopes.All.Where(scopes!.Contains))})");
         return StatusCode(201, new { key = Dto(row, now), secret });
     }
 
@@ -99,9 +100,15 @@ public sealed class DeveloperController(
     public async Task<IActionResult> RevokeKey(Guid workspaceId, string id)
     {
         if (await GateAsync(workspaceId) is { } refused) return refused;
-        if (!await repo.RevokeKeyAsync(workspaceId, id, Sub, DateTime.UtcNow) && !(await repo.KeysAsync(workspaceId)).Any(k => k.Id == id))
-            return NotFound(new { error = "That key doesn't exist any more.", code = DevCodes.NotFound });
+        if (!await repo.RevokeKeyAsync(workspaceId, id, Sub, DateTime.UtcNow))
+        {
+            if (!(await repo.KeysAsync(workspaceId)).Any(k => k.Id == id))
+                return NotFound(new { error = "That key doesn't exist any more.", code = DevCodes.NotFound });
+            return NoContent();
+        }
         log.LogInformation("Workspace {Workspace} revoked API key {KeyId}", workspaceId, id);
+        var revoked = (await repo.KeysAsync(workspaceId)).FirstOrDefault(k => k.Id == id);
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.KeyRevoked, detail: revoked?.Name ?? id);
         return NoContent();
     }
 
@@ -111,7 +118,9 @@ public sealed class DeveloperController(
         if (await GateAsync(workspaceId) is { } refused) return refused;
         if (await PlanAsync(workspaceId) is { } plan) return plan;
         var (e, refusal) = await endpoints.CreateAsync(workspaceId, body, Sub, DisplayName);
-        return refusal is not null ? Refused(refusal) : StatusCode(201, e);
+        if (refusal is not null) return Refused(refusal);
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.WebhookAdded, detail: HostOf(e!.Url));
+        return StatusCode(201, e);
     }
 
     [HttpPatch("api/w/{workspaceId:guid}/developer/webhooks/{id}")]
@@ -120,7 +129,9 @@ public sealed class DeveloperController(
         if (await GateAsync(workspaceId) is { } refused) return refused;
         if (body?.Enabled == true && await PlanAsync(workspaceId) is { } plan) return plan;
         var (e, refusal) = await endpoints.UpdateAsync(workspaceId, id, body);
-        return refusal is not null ? Refused(refusal) : Ok(e);
+        if (refusal is not null) return Refused(refusal);
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.WebhookChanged, detail: HostOf(e!.Url) + (body?.Enabled is { } on ? on ? " · switched on" : " · switched off" : ""));
+        return Ok(e);
     }
 
     [HttpPost("api/w/{workspaceId:guid}/developer/webhooks/{id}/secret")]
@@ -128,14 +139,18 @@ public sealed class DeveloperController(
     {
         if (await GateAsync(workspaceId) is { } refused) return refused;
         var (e, refusal) = await endpoints.RollSecretAsync(workspaceId, id);
-        return refusal is not null ? Refused(refusal) : Ok(e);
+        if (refusal is not null) return Refused(refusal);
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.WebhookChanged, detail: HostOf(e!.Url) + " · new signing secret");
+        return Ok(e);
     }
 
     [HttpDelete("api/w/{workspaceId:guid}/developer/webhooks/{id}")]
     public async Task<IActionResult> DeleteWebhook(Guid workspaceId, string id)
     {
         if (await GateAsync(workspaceId) is { } refused) return refused;
+        var gone = (await endpoints.ListAsync(workspaceId)).FirstOrDefault(x => x.Id == id);
         await endpoints.DeleteAsync(workspaceId, id);
+        if (gone is not null) await LogAsync(workspaceId, Services.Team.ActivityKinds.WebhookRemoved, detail: HostOf(gone.Url));
         return NoContent();
     }
 
@@ -164,6 +179,9 @@ public sealed class DeveloperController(
         var (d, refusal) = await endpoints.ResendAsync(workspaceId, id);
         return refusal is not null ? Refused(refusal) : Ok(d);
     }
+
+    /// <summary>A webhook's address as the log shows it: the host only (a path or query can hold a token).</summary>
+    public static string HostOf(string url) => Uri.TryCreate(url, UriKind.Absolute, out var u) ? u.Host : "a webhook";
 
     private ObjectResult Refused(DevRefusal r) => StatusCode(r.Status, new { error = r.Message, code = r.Code });
 

@@ -62,6 +62,7 @@ public sealed class RunsController(WorkspacesRepository workspaces, EngineReposi
         var replay = EventProcessor.NewRun(flow, def, ws, trigger, now, null, run.Id, test: run.Test);
         await engine.InsertRunAsync(replay);
         signal.Poke();
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.RunReplayed, flow.Id, flow.Name, detail: $"From {run.Id}", runId: replay.Id);
         return StatusCode(202, Summary(replay));
     }
 
@@ -94,6 +95,7 @@ public sealed class RunsController(WorkspacesRepository workspaces, EngineReposi
             RunStatuses.Queued, run.Test, run.Id, null, 0, null, now, null, null, now);
         await engine.InsertRunAsync(retry);
         signal.Poke();
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.RunRetried, flow.Id, flow.Name, detail: $"From {run.Id}", runId: retry.Id);
         return StatusCode(202, Summary(retry));
     }
 
@@ -102,7 +104,9 @@ public sealed class RunsController(WorkspacesRepository workspaces, EngineReposi
     {
         var (_, refusal) = await MemberAsync(workspaceId);
         if (refusal is not null) return refusal;
+        var cancelled = await engine.RunAsync(workspaceId, id);
         if (!await engine.CancelRunAsync(workspaceId, id, DateTime.UtcNow)) return Conflict(new { error = "Only a queued or waiting run can be cancelled." });
+        await LogAsync(workspaceId, Services.Team.ActivityKinds.RunCancelled, cancelled?.FlowId, cancelled?.FlowName, runId: id);
         // An approval it was waiting on stops waiting too (its links then say the run was cancelled).
         if (await schema.StepsReadyAsync()) await steps.CancelApprovalsAsync(id, DateTime.UtcNow);
         return NoContent();

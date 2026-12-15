@@ -63,7 +63,15 @@ public sealed class ApprovalsController(WorkspacesRepository workspaces, StepsRe
         }
         signal.Poke();
         if (HttpContext?.RequestServices?.GetService<Services.Notifications.Notifier>() is { } notes) await notes.ApprovalDoneAsync(a.Id);
+        await LogAsync(a.WorkspaceId, Services.Team.ActivityKinds.ApprovalDecided, a.FlowId, a.FlowName, detail: ApprovalLine(decision, a.Title), runId: a.RunId);
         return Ok(Dto((await repo.ApprovalAsync(a.Id))!, by, now));
+    }
+
+    /// <summary>The activity line's detail: the decision and what was asked (cut to fit).</summary>
+    public static string ApprovalLine(string decision, string? title)
+    {
+        var what = decision == "approved" ? "Approved" : "Rejected";
+        return title?.Trim() is { Length: > 0 } t ? $"{what} “{(t.Length > 200 ? t[..200] : t)}”" : what;
     }
 
     public static ApprovalDto Dto(ApprovalRow a, string viewer, DateTime now)
@@ -136,6 +144,10 @@ public sealed class ApprovalLinksController(WorkspacesRepository workspaces, Ste
         }
         signal.Poke();
         if (HttpContext?.RequestServices?.GetService<Services.Notifications.Notifier>() is { } notes) await notes.ApprovalDoneAsync(a.Id);
+        // By the email's link: the approver it was sent to, with "by email" on the line.
+        if (HttpContext?.RequestServices?.GetService<Services.Team.IActivityLog>() is { } activity)
+            await activity.WriteAsync(Services.Team.ActivityLog.From(new Services.Team.ActivityEntry(a.WorkspaceId, approver, name.Name ?? name.Email,
+                Services.Team.ActivityKinds.ApprovalDecided, a.FlowId, a.FlowName, Detail: ApprovalsController.ApprovalLine(decision, a.Title) + " by email") { RunId = a.RunId }, HttpContext));
         var done = ApprovalsController.Dto((await repo.ApprovalAsync(a.Id))!, approver, now);
         return Ok(new { approval = done with { Approvers = done.Approvers.Select(x => x with { Email = null }).ToList() } });
     }

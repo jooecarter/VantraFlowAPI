@@ -19,6 +19,7 @@ db/010_reliability.sql    error handling: auto-pause per flow, the daily failure
 db/013_mailboxes.sql      send from your own mailbox: SMTP mailboxes (sealed passwords) and the workspace's default sender
 db/014_triggers.sql       forms (their links and answers), the date triggers' ledger and scans
 db/016_notifications.sql  notifications (the bell and Inbox), and per-person settings: notification switches, job title
+db/017_activity_actors.sql  the activity log says who or what did each thing (a person, an API key, a run, Flow itself), the run, and the IP and browser
 tools/sqlcheck            Orbit's ScriptDom checker: every query and migration parsed as T-SQL
 scripts/sqlcheck.sh
 ```
@@ -424,5 +425,5 @@ Set these in App Service configuration, never in the repo:
 
 Deploys run through `.github/workflows/main_vantraflow.yml` to the `vantraflow` App Service. It uses the
 `AZUREAPPSERVICE_CLIENTID`, `AZUREAPPSERVICE_TENANTID` and `AZUREAPPSERVICE_SUBSCRIPTIONID` secrets. Run
-`db/001_flow.sql`, then `db/002_failure_alerts.sql`, then `db/003_flow_versions.sql`, then `db/004_oauth_connectors.sql`, then `db/005_workspace_invites.sql`, then `db/006_ai_insights.sql`, then `db/007_steps_apps.sql`, then `db/008_plans.sql`, then `db/010_reliability.sql`, then `db/011_team.sql`, then `db/012_developer_api.sql`, then `db/013_mailboxes.sql`, then `db/014_triggers.sql`, then `db/015_run_files.sql`, then `db/016_notifications.sql`, by hand against the `vantraflow` database, connected to it, each
+`db/001_flow.sql`, then `db/002_failure_alerts.sql`, then `db/003_flow_versions.sql`, then `db/004_oauth_connectors.sql`, then `db/005_workspace_invites.sql`, then `db/006_ai_insights.sql`, then `db/007_steps_apps.sql`, then `db/008_plans.sql`, then `db/010_reliability.sql`, then `db/011_team.sql`, then `db/012_developer_api.sql`, then `db/013_mailboxes.sql`, then `db/014_triggers.sql`, then `db/015_run_files.sql`, then `db/016_notifications.sql`, then `db/017_activity_actors.sql`, by hand against the `vantraflow` database, connected to it, each
 as one batch.

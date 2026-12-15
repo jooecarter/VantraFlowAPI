@@ -92,15 +92,23 @@ public sealed class FakeTeam(FakeFlows flows) : ITeamStore
         return Task.FromResult(true);
     }
 
+    /// <summary>db/017 has run (false: only people's lines are kept, as the repository does).</summary>
+    public bool ActorsReady = true;
+    public Task<bool> ActorsReadyAsync() => Task.FromResult(ActorsReady);
+    public Task<int> PruneActivityAsync(DateTime before) => Task.FromResult(Activity.RemoveAll(a => a.At < before));
+
     public Task InsertActivityAsync(ActivityRow row)
     {
         if (FailActivity) throw new InvalidOperationException("The database went away.");
+        if (!ActorsReady && row.ActorType != ActivityActors.User) return Task.CompletedTask;
         Activity.Add(row with { Id = Activity.Count + 1 });
         return Task.CompletedTask;
     }
     public Task<IReadOnlyList<ActivityRow>> ActivityAsync(Guid ws, ActivityQuery q) =>
         Task.FromResult<IReadOnlyList<ActivityRow>>(Activity.Where(a => a.WorkspaceId == ws && (q.ActorId is null || a.ActorId == q.ActorId)
                 && (q.FlowId is null || a.FlowId == q.FlowId) && (q.KindPrefix is null || a.Kind.StartsWith(q.KindPrefix, StringComparison.Ordinal))
+                && (q.ActorType is null || a.ActorType == q.ActorType) && (q.From is null || a.At >= q.From) && (q.To is null || a.At < q.To)
+                && (q.Search is null || new[] { a.ActorName, a.FlowName, a.Detail }.Any(t => t?.Contains(q.Search, StringComparison.OrdinalIgnoreCase) == true))
                 && (q.Before is null || a.Id < q.Before))
             .OrderByDescending(a => a.Id).Take(q.Limit).ToList());
 
