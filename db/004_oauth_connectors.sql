@@ -106,7 +106,8 @@ IF OBJECT_ID(N'flow.PollCursors', N'U') IS NULL
 -- Events from the new providers: the source check, replaced.
 IF OBJECT_ID(N'flow.CK_Events_Source', N'C') IS NOT NULL
     EXEC(N'ALTER TABLE flow.Events DROP CONSTRAINT CK_Events_Source;');
-IF OBJECT_ID(N'flow.CK_Events_Source2', N'C') IS NULL
+-- Not once db/007 has replaced it with CK_Events_Source3 (004 run late).
+IF OBJECT_ID(N'flow.CK_Events_Source2', N'C') IS NULL AND OBJECT_ID(N'flow.CK_Events_Source3', N'C') IS NULL
     EXEC(N'ALTER TABLE flow.Events WITH CHECK ADD CONSTRAINT CK_Events_Source2
         CHECK (Source IN (N''orbit'', N''projects'', N''schedule'', N''webhook'', N''manual'', N''slack'', N''microsoft'', N''google''));');
 
