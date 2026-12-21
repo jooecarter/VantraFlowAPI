@@ -5,6 +5,7 @@ using Stripe;
 using VantraFlow.Api.Data;
 using VantraFlow.Api.Models;
 using VantraFlow.Api.Services.Billing;
+using VantraFlow.Api.Shared;
 
 namespace VantraFlow.Api.Controllers;
 
@@ -137,7 +138,7 @@ public sealed class PlanController(WorkspacesRepository workspaces, Plans plans,
     private string ReturnBase()
     {
         var origin = Request.Headers.Origin.ToString().TrimEnd('/');
-        var allowed = config.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? [];
+        var allowed = BrowserOrigins.From(config);
         return origin.Length > 0 && allowed.Any(a => string.Equals(a.TrimEnd('/'), origin, StringComparison.OrdinalIgnoreCase)) ? origin : plans.AppBase;
     }
 }
