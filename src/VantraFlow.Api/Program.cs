@@ -14,6 +14,7 @@ using VantraFlow.Api.Services.Connectors;
 using VantraFlow.Api.Services.Engine;
 using VantraFlow.Api.Services.OAuth;
 using VantraFlow.Api.Services.Workspaces;
+using VantraFlow.Api.Shared;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -309,7 +310,7 @@ builder.Services
 builder.Services.AddAuthorization();
 
 // ── CORS ─────────────────────────────────────────────────────────────────
-var corsOrigins = builder.Configuration.GetSection("Cors:AllowedOrigins").Get<string[]>() ?? ["http://localhost:5195"];
+var corsOrigins = BrowserOrigins.From(builder.Configuration);
 builder.Services.AddCors(o => o.AddDefaultPolicy(p => p.WithOrigins(corsOrigins).AllowAnyHeader().AllowAnyMethod()));
 
 var app = builder.Build();
