@@ -423,6 +423,9 @@ Set these in App Service configuration, never in the repo:
 | `Ai:MonthlyCap` | optional; a ceiling on AI drafts per workspace per month, over the plan's credits (0 turns drafting off) |
 | `Forms:Turnstile:SiteKey`, `Forms:Turnstile:SecretKey` | optional; Cloudflare Turnstile on public forms (the same values as Orbit's; off unless both are set) |
 
+A deploy writes the new files over `/home/site/wwwroot` while the old version still answers, so the start-up command (set by
+the workflow) copies the app to `/tmp/app` and runs from there.
+
 Deploys run through `.github/workflows/main_vantraflow.yml` to the `vantraflow` App Service. It uses the
 `AZUREAPPSERVICE_CLIENTID`, `AZUREAPPSERVICE_TENANTID` and `AZUREAPPSERVICE_SUBSCRIPTIONID` secrets. Run
 `db/001_flow.sql`, then `db/002_failure_alerts.sql`, then `db/003_flow_versions.sql`, then `db/004_oauth_connectors.sql`, then `db/005_workspace_invites.sql`, then `db/006_ai_insights.sql`, then `db/007_steps_apps.sql`, then `db/008_plans.sql`, then `db/010_reliability.sql`, then `db/011_team.sql`, then `db/012_developer_api.sql`, then `db/013_mailboxes.sql`, then `db/014_triggers.sql`, then `db/015_run_files.sql`, then `db/016_notifications.sql`, then `db/017_activity_actors.sql`, by hand against the `vantraflow` database, connected to it, each
