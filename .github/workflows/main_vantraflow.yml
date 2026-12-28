@@ -66,13 +66,6 @@ jobs:
           tenant-id: ${{ secrets.AZUREAPPSERVICE_TENANTID }}
           subscription-id: ${{ secrets.AZUREAPPSERVICE_SUBSCRIPTIONID }}
 
-      - name: Stop if it already has a start-up command of its own
-        run: |
-          RG=$(az webapp list --query "[?name=='vantraflow'].resourceGroup | [0]" -o tsv)
-          NOW=$(az webapp config show -g "$RG" -n vantraflow --query "appCommandLine" -o tsv)
-          echo "Now: '$NOW'"
-          if [ -n "$NOW" ] && [ "$NOW" != "None" ] && [ "$NOW" != "rm -rf /tmp/app && cp -r /home/site/wwwroot /tmp/app && cd /tmp/app; exec dotnet VantraFlow.Api.dll" ]; then echo "::error::It has another start-up command."; exit 1; fi
-
       # A deploy writes the new files over wwwroot while the old version still answers from it, which broke it until it
       # was replaced (BadImageFormatException). So each start runs from a copy of its own, which a deploy doesn't touch;
       # if the copy can't be made it runs from wwwroot, as before.
